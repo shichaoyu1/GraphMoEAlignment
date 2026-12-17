@@ -76,8 +76,8 @@ def predict(model, batches, device, dedicated=False):
     return np.concatenate([grade3(model(evidence(batch, device), dedicated)) for batch in batches])
 
 
-def fit(args, fold, train, dev, dedicated):
-    seed_all(101 + fold)
+def fit(args, fold, train, dev, dedicated, *, seed=None):
+    seed_all(101 + fold if seed is None else seed)
     tag = "dedicated" if dedicated else "shared"
     model = SequenceGrade().to(args.device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4)
