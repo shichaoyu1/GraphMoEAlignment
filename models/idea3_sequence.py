@@ -24,7 +24,7 @@ class SequenceGrade(nn.Module):
         mask = torch.arange(16)[:, None].bitwise_and(1 << torch.arange(4)).ne(0)
         self.register_buffer("masks", mask)
 
-    def readout(self, evidence, encoded, masks):
+    def readout(self, evidence, encoded, masks, *, return_raw=False):
         """Return [patient, subset, grade] probabilities. The scope bit is compiler-only."""
         rule = compile_grade(evidence)
         state = self.report(evidence.molecular[:, :-1]) * evidence.available[:, 4:5]
@@ -38,7 +38,8 @@ class SequenceGrade(nn.Module):
         protected = torch.cat([report[..., :2].sum(-1, keepdim=True) * ratio, report[..., 2:]], dim=-1)
         raw = torch.where(rule["active"][:, None, None], protected, logits.softmax(-1))
         allowed = rule["allowed"][:, None].expand_as(raw)
-        return project_allowed_simplex(raw, allowed)
+        projected = project_allowed_simplex(raw, allowed)
+        return (projected, raw) if return_raw else projected
 
     def forward(self, evidence, full_only=False):
         images = evidence.images
