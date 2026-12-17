@@ -44,7 +44,7 @@ def source_files(source, smoke):
 
 
 @torch.no_grad()
-def infer(model, policy, rows, scans, checkpoint, device, batch_size):
+def infer_subsets(model, rows, scans, device, batch_size):
     # One independent embedding per sequence and donor. Only recipient reports enter the readout.
     n = len(rows)
     x = scans.to(device).float()
@@ -63,12 +63,23 @@ def infer(model, policy, rows, scans, checkpoint, device, batch_size):
     evidence = GradeEvidence(encoded[j], molecular[i], available[i], active[i])
     prob, raw = model.readout(evidence, encoded[j], model.masks[None].expand(n*n, -1, -1), return_raw=True)
     q = grade3(prob)
+    if np.ptp(q[:, 0].reshape(n, n), axis=1).max() > 1e-6:
+        raise ValueError("Report prediction changed under donor exchange")
+    raw_p4 = raw[:, :, 2].cpu().numpy()
+    if not np.isfinite(raw_p4).all() or np.ptp(raw_p4.reshape(n, -1), axis=1).max() > 1e-6:
+        raise ValueError("Pre-projection Grade 4 probability changed under MRI exchange")
+    return own, recipient, donor, q, prob[:, :, 2].cpu().numpy(), raw_p4
+
+
+@torch.no_grad()
+def infer(model, policy, rows, scans, checkpoint, device, batch_size):
+    own, recipient, donor, q, p4, raw_p4 = infer_subsets(model, rows, scans, device, batch_size)
+    x, molecular, available, active = own.images, own.molecular, own.available, own.active
+    n = len(rows)
     first = 1 << policy["first"]
     second = choose_second(policy, q[:, 0], q[:, first])
     selected = first | (1 << second)
     pair_index = np.arange(n*n)
-    if np.ptp(q[:, 0].reshape(n, n), axis=1).max() > 1e-6:
-        raise ValueError("Report prediction changed under donor exchange")
     # Audit the own-image paths through the actual two-stage reader.
     independent = [route(model, GradeEvidence(x[sl], molecular[sl], available[sl], active[sl]), policy)
                    for sl in np.array_split(np.arange(n), (n+batch_size-1)//batch_size)]
@@ -79,11 +90,7 @@ def infer(model, policy, rows, scans, checkpoint, device, batch_size):
     err = float(np.abs(predicted[diagonal]-replay).max())
     if err > 1e-5 or not np.array_equal(decisions, second[diagonal]):
         raise ValueError(f"Sequential replay mismatch at checkpoint {checkpoint}, error={err}")
-    raw_p4 = raw[:, :, 2].cpu().numpy()
-    if not np.isfinite(raw_p4).all() or np.ptp(raw_p4.reshape(n, -1), axis=1).max() > 1e-6:
-        raise ValueError("Pre-projection Grade 4 probability changed under MRI exchange")
     ids = np.array([r["subject_id"] for r in rows])
-    p4 = prob[:, :, 2].cpu().numpy()
     frames = []
     for name, mask in {**FIXED, "adaptive": selected}.items():
         frames.append(pd.DataFrame(dict(subject_id=ids[recipient], image_subject_id=ids[donor],
